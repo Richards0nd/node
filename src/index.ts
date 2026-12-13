@@ -1,5 +1,6 @@
 export { Wi } from "./client.ts"
 export { Session } from "./session.ts"
+export { Groups } from "./groups.ts"
 export { WiError } from "./error.ts"
 export type { WiErrorCode, WiErrorOptions } from "./error.ts"
 export {

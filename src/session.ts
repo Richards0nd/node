@@ -27,6 +27,7 @@ import type {
   SessionStatus,
   SessionStatusOptions,
 } from "./types.ts"
+import { Groups } from "./groups.ts"
 import { segment, send } from "./http.ts"
 import type { RequestSpec } from "./http.ts"
 
@@ -35,11 +36,14 @@ const LONG_POLL_MARGIN = 10_000
 
 export class Session {
   readonly id: string
+  /** Group routes of this session. */
+  readonly groups: Groups
   readonly #config: Required<WiConfig>
 
   constructor(id: string, config: Required<WiConfig>) {
     this.id = id
     this.#config = config
+    this.groups = new Groups(id, config)
   }
 
   // ─── HTTP ──────────────────────────────────────────────────────────────────
