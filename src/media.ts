@@ -8,6 +8,9 @@ import type {
 import { WiError } from "./error.ts"
 import { segment, send } from "./http.ts"
 
+/** Large videos take longer than one API call to upload. */
+const DEFAULT_UPLOAD_TIMEOUT = 5 * 60_000
+
 /** Bytes accepted by {@link MediaClient.upload}. */
 export type UploadBody = Blob | ArrayBuffer | Uint8Array
 
@@ -68,11 +71,15 @@ export class MediaClient {
     const upload = await this.createUpload(create)
 
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.#config.timeout)
+    const timer = setTimeout(
+      () => controller.abort(),
+      params.uploadTimeout ?? Math.max(this.#config.timeout, DEFAULT_UPLOAD_TIMEOUT),
+    )
     try {
       const res = await this.#config.fetch(upload.uploadUrl, {
         method: upload.method ?? "PUT",
-        headers: { "content-type": mimeType, ...upload.headers },
+        // Exactly the headers the server asks for; they already name the type.
+        headers: upload.headers ?? { "content-type": mimeType },
         body: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
         signal: controller.signal,
       })

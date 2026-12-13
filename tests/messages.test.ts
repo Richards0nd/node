@@ -105,7 +105,7 @@ describe("text and media fields", () => {
 // ─── Interactive ──────────────────────────────────────────────────────────────
 
 describe("interactive messages", () => {
-  test("sendButtons posts to /chat/send/buttons with x-instance", async () => {
+  test("sendButtons posts to /chat/send/buttons with session_id", async () => {
     const { session, requests } = client({ body: { messageId: "3EB0", messageid: "3EB0" } })
     const params = {
       to: "5511998765432@s.whatsapp.net",
@@ -118,8 +118,8 @@ describe("interactive messages", () => {
     }
     const res = await session.sendButtons(params)
     expect(requests[0]!.method).toBe("POST")
-    expect(requests[0]!.url).toBe(`${BASE}/chat/send/buttons`)
-    expect(requests[0]!.headers["x-instance"]).toBe("my-instance")
+    expect(requests[0]!.url).toBe(`${BASE}/chat/send/buttons?session_id=my-instance`)
+    expect(requests[0]!.headers["x-instance"]).toBeUndefined()
     expect(requests[0]!.headers["x-api-key"]).toBe(KEY)
     expect(requests[0]!.body).toEqual(params)
     expect(res.messageId).toBe("3EB0")
@@ -140,8 +140,8 @@ describe("interactive messages", () => {
       replyTo: "prev",
     }
     await session.sendCta(params)
-    expect(requests[0]!.url).toBe(`${BASE}/chat/send/cta`)
-    expect(requests[0]!.headers["x-instance"]).toBe("my-instance")
+    expect(requests[0]!.url).toBe(`${BASE}/chat/send/cta?session_id=my-instance`)
+    expect(requests[0]!.headers["x-instance"]).toBeUndefined()
     expect(requests[0]!.body).toEqual(params)
   })
 
@@ -172,8 +172,36 @@ describe("interactive messages", () => {
       ],
     }
     await session.sendList(params)
-    expect(requests[0]!.url).toBe(`${BASE}/chat/send/list`)
+    expect(requests[0]!.url).toBe(`${BASE}/chat/send/list?session_id=my-instance`)
     expect(requests[0]!.body).toEqual(params)
+  })
+
+  test("editMessage posts to /chat/send/edit with the idempotency key", async () => {
+    const { session, requests } = client({ body: { success: true, messageId: "3EB9" } })
+    const params = { to: "5511998765432", id: "3EB0", text: "Fixed typo", linkPreview: false }
+    const res = await session.editMessage(params, { idempotencyKey: "edit-1" })
+    expect(requests[0]!.url).toBe(`${BASE}/chat/send/edit?session_id=my-instance`)
+    expect(requests[0]!.headers["idempotency-key"]).toBe("edit-1")
+    expect(requests[0]!.body).toEqual(params)
+    expect(res.messageId).toBe("3EB9")
+  })
+
+  test("deleteMessage posts to /chat/delete, also someone else's message as admin", async () => {
+    const { session, requests } = client({ body: { success: true } })
+    const params = { to: "120363000000000000@g.us", id: "3EB0", fromMe: false, participant: "5511@s.whatsapp.net" }
+    const res = await session.deleteMessage(params)
+    expect(requests[0]!.url).toBe(`${BASE}/chat/delete?session_id=my-instance`)
+    expect(requests[0]!.body).toEqual(params)
+    expect(res.success).toBe(true)
+  })
+
+  test("sendVoice posts text and voice to /sessions/{id}/messages/send-voice", async () => {
+    const { session, requests } = client({ body: { success: true, messageId: "3EBV", id: "3EBV" } })
+    const params = { to: "5511998765432", text: "Seu pedido saiu", voice: { provider: "openai" as const, voiceId: "alloy" } }
+    const res = await session.sendVoice(params)
+    expect(requests[0]!.url).toBe(`${BASE}/sessions/my-instance/messages/send-voice`)
+    expect(requests[0]!.body).toEqual(params)
+    expect(res.messageId).toBe("3EBV")
   })
 
   test("a refused interactive format throws WiError 422 interactive_not_delivered", async () => {
@@ -193,24 +221,25 @@ describe("interactive messages", () => {
     }
   })
 
-  test("a session name with spaces is sent as-is in x-instance", async () => {
+  test("a session name outside Latin-1 goes in the query, not a header", async () => {
     const { fetch, requests } = mockFetch({ body: { messageId: "m" } })
     const wi = new Wi({ apiKey: KEY, baseUrl: BASE, fetch })
-    await wi.session("loja centro").sendButtons({ to: "5511", body: "b", buttons: [{ id: "1", text: "1" }] })
-    expect(requests[0]!.headers["x-instance"]).toBe("loja centro")
+    await wi.session("Vendas – SP 🛒").sendButtons({ to: "5511", body: "b", buttons: [{ id: "1", text: "1" }] })
+    expect(new URL(requests[0]!.url).searchParams.get("session_id")).toBe("Vendas – SP 🛒")
+    expect(requests[0]!.headers["x-instance"]).toBeUndefined()
   })
 })
 
 // ─── Contacts ─────────────────────────────────────────────────────────────────
 
 describe("Session.checkNumber", () => {
-  test("posts the phone to /user/check with x-instance", async () => {
+  test("posts the phone to /user/check with session_id", async () => {
     const { session, requests } = client({
       body: { isOnWhatsApp: true, jid: "5511999999999@s.whatsapp.net", phone: "5511999999999" },
     })
     const res = await session.checkNumber("+55 11 99999-9999")
-    expect(requests[0]!.url).toBe(`${BASE}/user/check`)
-    expect(requests[0]!.headers["x-instance"]).toBe("my-instance")
+    expect(requests[0]!.url).toBe(`${BASE}/user/check?session_id=my-instance`)
+    expect(requests[0]!.headers["x-instance"]).toBeUndefined()
     expect(requests[0]!.body).toEqual({ phone: "+55 11 99999-9999" })
     expect(res.isOnWhatsApp).toBe(true)
     expect(res.jid).toBe("5511999999999@s.whatsapp.net")

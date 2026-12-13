@@ -97,6 +97,12 @@ await session.react({ to: "5511999999999", messageId, emoji: "" })
 
 `to` takes a phone number in any format or a JID: `@s.whatsapp.net` (contact), `@g.us` (group), `@lid` or `@newsletter` (channel). `quoted` still works but is deprecated: it is sent as `replyTo`.
 
+```typescript
+await session.editMessage({ to: "5511999999999", id: "3EB0...", text: "Fixed typo" })
+await session.deleteMessage({ to: "5511999999999", id: "3EB0..." })
+await session.sendVoice({ to: "5511999999999", text: "Seu pedido saiu para entrega" }) // text to speech
+```
+
 ### Safe retries
 
 Pass an `Idempotency-Key` to any send. Repeating it with the same key and body within 24 hours returns the first response without sending again, so a send that timed out can be retried without a duplicate.
@@ -158,7 +164,9 @@ const { isOnWhatsApp, jid } = await session.checkNumber("+55 11 99999-9999")
 ```typescript
 const { groups, total } = await session.groups.list({ query: "sales", fields: ["jid", "name"], limit: 20 })
 
-const group = await session.groups.create({ name: "Project Alpha", participants: ["5511999999999"] })
+const { group } = await session.groups.create({ name: "Project Alpha", participants: ["5511999999999"] })
+const { participants: added } = await session.groups.addParticipants(group.jid, ["5511988887777"])
+for (const p of added.filter((p) => !p.success)) console.log(p.jid, p.status) // 403 privacy, 409 already in
 const { group: info } = await session.groups.info("120363012345678901@g.us")
 const { participants } = await session.groups.participantsDetailed("120363012345678901@g.us")
 const { link } = await session.groups.inviteLink("120363012345678901@g.us")
@@ -169,11 +177,11 @@ await session.groups.sendInvite({ groupJid: "120363012345678901@g.us", numbers: 
 await session.groups.leave("120363012345678901@g.us")
 ```
 
-Also: `revokeInviteLink`, `inviteInfo`, `join`, `setTopic`, `setPhoto`, `removePhoto`, `setLocked`, `setEphemeral`, `joinRequests`, `updateJoinRequests`, `setJoinApproval` and `setMemberAddMode`.
+Also: `removeParticipants`, `promoteParticipants`, `demoteParticipants` (or `updateParticipants`), `revokeInviteLink`, `inviteInfo`, `join` (code or `{ link }`), `setTopic`, `setPhoto` (URL, base64 or `{ mediaId }`), `removePhoto`, `setLocked`, `setEphemeral`, `joinRequests`, `updateJoinRequests`, `setJoinApproval` and `setMemberAddMode`.
 
 ## Webhooks
 
-wi-api signs every webhook with `x-wi-signature-v2: t=<unix seconds>,v1=<hex>` (HMAC-SHA256 of `<t>.<rawBody>`) and also sends `x-wi-delivery-id`, `x-wi-timestamp` and `x-wi-attempt`. `createWebhookHandler` rejects deliveries older than 5 minutes (`toleranceSeconds`). The legacy body-only `x-wi-signature: sha256=<hex>` is still sent.
+wi-api signs every webhook with `x-wi-signature-v2: t=<unix seconds>,v1=<hex>` (HMAC-SHA256 of `<t>.<rawBody>`) and also sends `x-wi-delivery-id`, `x-wi-timestamp` and `x-wi-attempt`. `createWebhookHandler` rejects deliveries older than 5 minutes (`toleranceSeconds`) and deliveries without `x-wi-signature-v2`: the legacy body-only `x-wi-signature` has no timestamp, so a captured delivery could be replayed forever. Pass `allowLegacySignature: true` only if you receive from a proxy that strips the v2 header.
 
 ```typescript
 import { createWebhookHandler } from "wi-api"
@@ -182,7 +190,7 @@ import { createWebhookHandler } from "wi-api"
 export const POST = createWebhookHandler({
   secret: process.env.WI_WEBHOOK_SECRET!,
   async onMessage({ data }) {
-    console.log(data.from, data.text)
+    console.log(data.sender, data.text)
   },
   async onConnected({ data }) {
     console.log("connected:", data.phone)

@@ -2,6 +2,8 @@ import type { WiConfig } from "./types.ts"
 import type {
   CheckNumberResult,
   ConnectResult,
+  DeleteMessageParams,
+  EditMessageParams,
   MarkReadParams,
   MessageResponse,
   PairPhoneResult,
@@ -24,6 +26,7 @@ import type {
   SendStickerParams,
   SendTextParams,
   SendVideoParams,
+  SendVoiceParams,
   SessionStatus,
   SessionStatusOptions,
 } from "./types.ts"
@@ -70,7 +73,7 @@ export class Session {
     return this.#request({ method: "GET", path })
   }
 
-  /** `/chat/send/*` routes: the session goes in `x-instance`. */
+  /** `/chat/*` routes: the session goes in `session_id` (same as `x-instance`). */
   async #sendInstance(path: string, body: unknown, options?: SendOptions): Promise<MessageResponse> {
     const spec: RequestSpec = { method: "POST", path, body, instance: this.id }
     if (options?.idempotencyKey !== undefined) spec.idempotencyKey = options.idempotencyKey
@@ -186,6 +189,33 @@ export class Session {
 
   react(params: SendReactionParams): Promise<void> {
     return this.#post("/chat/react", params)
+  }
+
+  /**
+   * Turn `text` into speech with the session's voice (or `voice`) and send it
+   * as a voice note. Needs a voice key on the account (`POST /sessions/{id}/messages/send-voice`).
+   */
+  sendVoice(params: SendVoiceParams): Promise<MessageResponse> {
+    return this.#post("/messages/send-voice", params)
+  }
+
+  /** Replace the text of a message this session sent (`POST /chat/send/edit`). */
+  editMessage(params: EditMessageParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#sendInstance("/chat/send/edit", params, options)
+  }
+
+  /**
+   * Delete a message for everyone (`POST /chat/delete`). In groups an admin
+   * can delete someone else's message: pass `fromMe: false` and `participant`.
+   */
+  async deleteMessage(params: DeleteMessageParams): Promise<{ success: boolean }> {
+    const { data } = await send<{ success: boolean }>(this.#config, {
+      method: "POST",
+      path: "/chat/delete",
+      body: params,
+      instance: this.id,
+    })
+    return data
   }
 
   // ─── Interactive ───────────────────────────────────────────────────────────

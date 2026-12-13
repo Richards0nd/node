@@ -9,7 +9,12 @@ export interface RequestSpec {
   path: string
   query?: Record<string, QueryValue>
   body?: unknown
-  /** Session ID or name for the routes that read it from `x-instance` (`/chat/*`, `/groups/*`, `/user/*`). */
+  /**
+   * Session ID or name for the routes that are not under `/sessions/{id}`
+   * (`/chat/*`, `/groups/*`, `/user/*`). Sent as the `session_id` query
+   * parameter, which the API reads like the `x-instance` header: a header
+   * cannot carry a name outside Latin-1 (`Vendas – SP`), a query can.
+   */
   instance?: string
   idempotencyKey?: string
   /** Overrides the client timeout, in milliseconds. */
@@ -35,18 +40,16 @@ export async function send<T>(
   spec: RequestSpec,
 ): Promise<HttpResponse<T>> {
   let url = `${config.baseUrl}${spec.path}`
-  if (spec.query) {
-    const params = new URLSearchParams()
-    for (const [key, value] of Object.entries(spec.query)) {
-      if (value !== undefined) params.set(key, String(value))
-    }
-    const qs = params.toString()
-    if (qs) url += `?${qs}`
+  const params = new URLSearchParams()
+  if (spec.instance !== undefined) params.set("session_id", spec.instance)
+  for (const [key, value] of Object.entries(spec.query ?? {})) {
+    if (value !== undefined) params.set(key, String(value))
   }
+  const qs = params.toString()
+  if (qs) url += `?${qs}`
 
   const headers: Record<string, string> = { "x-api-key": config.apiKey }
   if (spec.method !== "GET") headers["content-type"] = "application/json"
-  if (spec.instance !== undefined) headers["x-instance"] = spec.instance
   if (spec.idempotencyKey !== undefined) headers["idempotency-key"] = spec.idempotencyKey
 
   const controller = new AbortController()

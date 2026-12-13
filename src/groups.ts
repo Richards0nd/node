@@ -4,6 +4,8 @@ import type {
   DetailedParticipantsResult,
   GroupEphemeralExpiration,
   GroupInfoResult,
+  GroupInviteInfoResult,
+  GroupInviteRef,
   GroupJoinRequest,
   GroupOperationResult,
   GroupSummary,
@@ -15,12 +17,14 @@ import type {
   SendGroupInviteResult,
   UpdatedParticipant,
   UpdateJoinRequestsParams,
+  UpdateParticipantsParams,
+  UpdateParticipantsResult,
   WiConfig,
 } from "./types.ts"
-import { send } from "./http.ts"
+import { segment, send } from "./http.ts"
 
 /**
- * Group routes of a session (`/groups/*`, session sent in `x-instance`).
+ * Group routes of a session (`/groups/*`, session sent as `session_id`).
  * Most changes require the session to be a group admin; WhatsApp refusals
  * come back as `403` (`chat_refused`, `forbidden`).
  */
@@ -44,15 +48,14 @@ export class Groups {
   }
 
   /**
-   * List the session's groups. With `query` the results are sorted by
-   * relevance (`score`); with `query`, `fields`, `limit` or `offset` the
-   * server paginates and `total` carries `X-Total-Count`.
+   * List the session's groups (`GET /sessions/{id}/groups`). With `query` the
+   * results are sorted by relevance (`score`); with `query`, `fields`, `limit`
+   * or `offset` the server paginates and `total` carries `X-Total-Count`.
    */
   async list(params: ListGroupsParams = {}): Promise<ListGroupsResult> {
     const { data, headers } = await send<unknown>(this.#config, {
       method: "GET",
-      path: "/groups",
-      instance: this.#session,
+      path: `/sessions/${segment(this.#session)}/groups`,
       query: {
         query: params.query,
         fields: params.fields?.join(","),
@@ -71,6 +74,33 @@ export class Groups {
   /** Create a group and add the participants. */
   create(params: CreateGroupParams): Promise<CreateGroupResult> {
     return this.#post("/groups/create", params)
+  }
+
+  /**
+   * Add, remove, promote or demote members (`POST /groups/participants`).
+   * Admins only. The request succeeds once WhatsApp answers; each member's
+   * outcome is in `participants` (`success: false` with WhatsApp's `status`).
+   */
+  updateParticipants(params: UpdateParticipantsParams): Promise<UpdateParticipantsResult> {
+    return this.#post("/groups/participants", params)
+  }
+
+  addParticipants(groupJid: string, participants: string[]): Promise<UpdateParticipantsResult> {
+    return this.updateParticipants({ groupJid, participants, action: "add" })
+  }
+
+  removeParticipants(groupJid: string, participants: string[]): Promise<UpdateParticipantsResult> {
+    return this.updateParticipants({ groupJid, participants, action: "remove" })
+  }
+
+  /** Make members admins. */
+  promoteParticipants(groupJid: string, participants: string[]): Promise<UpdateParticipantsResult> {
+    return this.updateParticipants({ groupJid, participants, action: "promote" })
+  }
+
+  /** Remove admin rights. */
+  demoteParticipants(groupJid: string, participants: string[]): Promise<UpdateParticipantsResult> {
+    return this.updateParticipants({ groupJid, participants, action: "demote" })
   }
 
   /** Group details: members, admins, settings and the session's own role (`me`). */
@@ -93,14 +123,18 @@ export class Groups {
     return this.#post("/groups/invitelink/revoke", { groupJid })
   }
 
-  /** Details of an invite code before joining. */
-  inviteInfo(inviteCode: string): Promise<GroupOperationResult> {
-    return this.#post("/groups/inviteinfo", { inviteCode })
+  /**
+   * Details of a group before joining: by invite code, full link
+   * (`{ link }`), or an invite that arrived as a message
+   * (`{ groupJid, inviterJid, inviteCode, expiration }`).
+   */
+  inviteInfo(invite: GroupInviteRef): Promise<GroupInviteInfoResult> {
+    return this.#post("/groups/inviteinfo", inviteBody(invite))
   }
 
-  /** Join a group by invite code (the last part of the link). */
-  join(inviteCode: string): Promise<JoinGroupResult> {
-    return this.#post("/groups/join", { inviteCode })
+  /** Join a group by invite code (the last part of the link) or full link (`{ link }`). */
+  join(invite: string | { link: string }): Promise<JoinGroupResult> {
+    return this.#post("/groups/join", inviteBody(invite))
   }
 
   leave(groupJid: string): Promise<GroupOperationResult> {
@@ -117,9 +151,15 @@ export class Groups {
     return this.#post("/groups/topic", { groupJid, topic })
   }
 
-  /** Set the group photo (`image`: base64 JPEG data URI). */
-  setPhoto(groupJid: string, image: string): Promise<GroupOperationResult> {
-    return this.#post("/groups/photo", { groupJid, image })
+  /**
+   * Set the group photo: an `http(s)` URL or base64 image (with or without a
+   * data URI prefix), or `{ mediaId }` of a file uploaded with `wi.media.upload`.
+   */
+  setPhoto(groupJid: string, image: string | { mediaId: string }): Promise<GroupOperationResult> {
+    return this.#post(
+      "/groups/photo",
+      typeof image === "string" ? { groupJid, image } : { groupJid, mediaId: image.mediaId },
+    )
   }
 
   removePhoto(groupJid: string): Promise<GroupOperationResult> {
@@ -170,6 +210,10 @@ export class Groups {
   ): Promise<{ success: true }> {
     return this.#post("/groups/settings/member-add-mode", { groupJid, mode })
   }
+}
+
+function inviteBody(invite: GroupInviteRef): Record<string, unknown> {
+  return typeof invite === "string" ? { inviteCode: invite } : invite
 }
 
 function toGroupList(data: unknown): GroupSummary[] {

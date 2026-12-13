@@ -12,6 +12,12 @@ import type {
 } from "./types.ts"
 import { segment, send } from "./http.ts"
 
+/** 256 random bits as hex. */
+function randomSecret(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+}
+
 /** Webhook registrations of a session (`/webhooks`). */
 export class Webhooks {
   readonly #session: string
@@ -37,12 +43,15 @@ export class Webhooks {
     return { webhooks: data ?? [], nextCursor: headers.get("x-next-cursor") }
   }
 
-  /** Register a webhook. `secret` is only returned here: store it. */
+  /**
+   * Register a webhook. Without `secret` the SDK generates one, so every
+   * delivery is signed. `secret` is only returned here: store it.
+   */
   async create(params: CreateWebhookParams): Promise<Webhook> {
     const { data } = await send<Webhook>(this.#config, {
       method: "POST",
       path: "/webhooks",
-      body: { sessionId: this.#session, ...params },
+      body: { sessionId: this.#session, ...params, secret: params.secret ?? randomSecret() },
     })
     return data
   }

@@ -158,6 +158,8 @@ export interface MessageResponse {
   messageId: string
   id: string
   success?: boolean
+  /** `true` when this is the stored answer of an earlier send with the same `idempotencyKey`: nothing was sent again. */
+  replayed?: boolean
 }
 
 /** Fields shared by the sends that can reply to a message and mention people. */
@@ -318,6 +320,8 @@ export interface SendButtonsParams {
   footer?: string
   /** Up to 3 quick-reply buttons. */
   buttons: ReplyButton[]
+  /** ID of the message being replied to. */
+  replyTo?: string
 }
 
 export type CtaButton =
@@ -380,6 +384,42 @@ export interface SendListParams {
   /** Text of the button that opens the list. */
   buttonText: string
   sections: ListSection[]
+  /** ID of the message being replied to. */
+  replyTo?: string
+}
+
+export interface SendVoiceParams {
+  to: Recipient
+  /** Text to speak, up to 4000 characters. */
+  text: string
+  /** Voice to use; without it, the session's voice (or the account default). */
+  voice?: { provider?: "elevenlabs" | "openai" | (string & {}); voiceId?: string }
+  /** ID of the message being replied to. */
+  replyTo?: string
+}
+
+export interface EditMessageParams {
+  /** Chat of the message (number or JID). */
+  to: Recipient
+  /** ID of the message to edit; only messages this session sent. */
+  id: string
+  /** New text. */
+  text: string
+  /** JIDs to mention; when omitted, each `@<phone>` in the text becomes a mention. */
+  mentions?: string[]
+  /** `false` disables the preview card of the first link. */
+  linkPreview?: boolean
+}
+
+export interface DeleteMessageParams {
+  /** Chat of the message (number or JID). */
+  to: Recipient
+  /** ID of the message to delete for everyone. */
+  id: string
+  /** `false` to delete someone else's message as a group admin. Default `true`. */
+  fromMe?: boolean
+  /** Author of the message, when deleting someone else's message in a group. */
+  participant?: string
 }
 
 // ─── Chat ─────────────────────────────────────────────────────────────────────
@@ -418,14 +458,22 @@ export interface ListGroupsParams {
   offset?: number
 }
 
-/** One group of `GET /groups`. The shape depends on `fields` and `participants`. */
+/**
+ * One group of `GET /sessions/{id}/groups`. Every field is optional because
+ * `fields` picks which ones come back.
+ */
 export interface GroupSummary {
   jid?: string
-  /** Older shape of the group JID. */
-  id?: string
   name?: string
-  /** Member count, or the member list with `participants: true`. */
-  participants?: number | GroupParticipant[]
+  topic?: string
+  /** Member count. */
+  participants?: number
+  /** Members, only with `participants: true`. */
+  participantList?: GroupParticipant[]
+  announce?: boolean
+  locked?: boolean
+  memberAddMode?: "admin_add" | "all_member_add" | (string & {})
+  joinApprovalRequired?: boolean
   /** Search relevance (0 to 1), only with `query`. */
   score?: number
   [key: string]: unknown
@@ -479,13 +527,56 @@ export interface CreateGroupParams {
   name: string
   /** Phone numbers (international format) or JIDs. */
   participants: string[]
+  /** Group description, set right after the group is created. */
+  description?: string
 }
 
 export interface CreateGroupResult {
-  id?: string
-  jid?: string
-  name?: string
-  [key: string]: unknown
+  success: boolean
+  group: GroupInfo
+}
+
+export type ParticipantAction = "add" | "remove" | "promote" | "demote"
+
+export interface UpdateParticipantsParams {
+  groupJid: string
+  /** Phone numbers or JIDs. One that cannot be resolved fails the whole request. */
+  participants: string[]
+  action: ParticipantAction
+}
+
+/** Outcome for one member of `updateParticipants`. */
+export interface ParticipantResult {
+  jid: string
+  /** Phone JID, when known. */
+  pn?: string
+  success: boolean
+  /** WhatsApp's code when it failed: `403` privacy or not allowed, `404` not on WhatsApp, `409` already a member. */
+  status?: number
+}
+
+export interface UpdateParticipantsResult {
+  /** `true` only when every member was applied; check `participants` for each one. */
+  success: boolean
+  participants: ParticipantResult[]
+}
+
+/** Invite to look up or join: the code, the full link, or an invite that arrived as a message. */
+export type GroupInviteRef =
+  | string
+  | { link: string }
+  | {
+      groupJid: string
+      /** Who sent the invite message. */
+      inviterJid: string
+      inviteCode: string
+      /** Unix seconds of the invite's expiry. */
+      expiration?: number
+    }
+
+export interface GroupInviteInfoResult {
+  success: boolean
+  group: GroupInfo
 }
 
 export type GroupRole = "participant" | "admin" | "superadmin" | (string & {})
@@ -561,14 +652,16 @@ export interface Webhook {
   id: string
   sessionId: string
   url: string
-  /** Only in the response of `create`. Store it: later responses carry only `hasSecret`. */
+  /**
+   * Only in the response of `create` (and of `update` when it sets one).
+   * Store it: later responses carry only `hasSecret`.
+   */
   secret?: string
   hasSecret: boolean
   /** First 8 hex characters of the SHA-256 of the secret. */
   secretFingerprint?: string | null
   label?: string | null
   createdByKeyId?: string | null
-  createdByName?: string | null
   events: string[]
   retryCount: number
   /** `true`: deliveries also carry the legacy body-only signatures. */
@@ -588,13 +681,18 @@ export interface Webhook {
 
 /**
  * Names accepted in `events` when creating or updating a webhook: the event
- * names plus the aliases `messages` and `connection`. Empty or omitted means
- * the server default.
+ * catalog (`WEBHOOK_EVENTS`). Any other name is `400 invalid_events`. Empty or
+ * omitted means the server default.
  */
-export type WebhookSubscription = KnownWebhookEventType | "messages" | "connection" | (string & {})
+export type WebhookSubscription = KnownWebhookEventType | (string & {})
 
 export interface CreateWebhookParams {
   url: string
+  /**
+   * Key that signs each delivery. When omitted, the SDK generates a random
+   * 256-bit secret and returns it in `secret` of the result: a webhook without
+   * a secret is delivered unsigned and `verifyWebhook` rejects it.
+   */
   secret?: string
   /** Without `events` the server subscribes `message`, `connected` and `disconnected`. */
   events?: WebhookSubscription[]
@@ -645,8 +743,7 @@ export interface WebhookDelivery {
   /** Same value as the `x-wi-delivery-id` header of the delivery. */
   id: string
   event: string
-  /** `delivered` or `failed`. */
-  status: string
+  status: "delivered" | "failed" | (string & {})
   statusCode?: number | null
   attempts: number
   error?: string | null
@@ -712,6 +809,8 @@ export interface Media {
 export interface MediaUpload extends Media {
   /** Single-use URL (15 min) for the bytes. No API key: the URL is the credential. */
   uploadUrl: string
+  /** Host of `uploadUrl`, for an egress allowlist. */
+  uploadHost?: string
   method?: string
   headers?: Record<string, string>
   curlExample?: string
@@ -726,6 +825,8 @@ export interface UploadMediaParams {
   ttlSeconds?: number
   /** Compute and send the SHA-256 so the server checks the bytes. Default `true`. */
   checksum?: boolean
+  /** Timeout of the byte upload (`PUT`), in milliseconds. Default: 5 minutes or the client timeout, whichever is longer. */
+  uploadTimeout?: number
 }
 
 // ─── Webhooks ─────────────────────────────────────────────────────────────────
@@ -789,6 +890,14 @@ export const WEBHOOK_EVENTS = [
   "appstate.recovered",
   "connection.unstable",
   "connection.error",
+  "call",
+  "call_accepted",
+  "call_accept_failed",
+  "event.response",
+  "event.response.failed",
+  "passkey.request",
+  "passkey.confirmation",
+  "passkey.error",
   "call.transcript",
   "call.agent_state",
   "call.agent_result",
@@ -796,16 +905,18 @@ export const WEBHOOK_EVENTS = [
 
 export type KnownWebhookEventType = (typeof WEBHOOK_EVENTS)[number]
 
+/** Name of a delivered event. Open (`string & {}`): a newer server can add events. */
 export type WebhookEventType =
   | KnownWebhookEventType
-  /** @deprecated Not in the event catalog; the server sends `message.delete`. */
+  /** @deprecated Never sent; the server sends `message.delete`. */
   | "message.deleted"
-  /** @deprecated Not in the event catalog; calls arrive as `call_offer`. */
+  /** @deprecated Never sent; calls arrive as `call_offer`. */
   | "call.incoming"
-  /** @deprecated Not in the event catalog; see `call_active`. */
+  /** @deprecated Never sent; an accepted call arrives as `call_accepted` (by this session) or `call_active`. */
   | "call.accepted"
-  /** @deprecated Not in the event catalog; calls arrive as `call_reject`. */
+  /** @deprecated Never sent; calls arrive as `call_reject`. */
   | "call.rejected"
+  | (string & {})
 
 /** Request headers of a webhook delivery: a `Headers` or a plain (Node) header object. */
 export type WebhookHeaders = Headers | Record<string, string | string[] | undefined>
@@ -877,6 +988,17 @@ export interface DisconnectedData {
   expireSeconds?: number
   /** `temporary_ban`: seconds until the engine reconnects by itself. */
   retryAfterSeconds?: number
+  /** Instant of the transition (engine clock, ISO 8601). */
+  at?: string
+  /** Where the session is after this event. */
+  session?: WebhookSessionState
+}
+
+/** Payload of the `connecting` event. */
+export interface ConnectingData {
+  /** Instant of the transition (engine clock, ISO 8601). */
+  at?: string
+  session?: WebhookSessionState
 }
 
 /** How a pairing attempt links the device: `qr` (scan) or `code` (pairing code by phone number). */
@@ -927,9 +1049,17 @@ export interface PairingSucceededData {
  */
 export type SessionMetadata = Record<string, string>
 
+/** The session that produced the event. */
+export interface WebhookEventSession {
+  id: string
+  name: string
+  phone: string | null
+}
+
 interface WebhookEventBase<E extends WebhookEventType, T> {
   event: E
   session_id: string
+  session?: WebhookEventSession
   /** The session's `metadata` when the event was sent: route on it without a lookup. `{}` when unset; absent on a server older than this field. */
   session_metadata?: SessionMetadata
   data: T
@@ -952,7 +1082,12 @@ export interface WebhookSessionState {
 
 /** Payload of the `connected` event. */
 export interface ConnectedData {
-  phone: string
+  phone?: string
+  pushName?: string
+  /** Raw platform name (`smba`, `android`, `iphone`...). */
+  platform?: string
+  /** `business` or `personal`. */
+  accountType?: string
   /** Instant of the transition (engine clock, ISO 8601). */
   at?: string
   session?: WebhookSessionState
@@ -961,9 +1096,12 @@ export interface ConnectedData {
   previousPhone?: string | null
 }
 
-/** Payload of the `qr` event. */
+/** Payload of the `qr` event: a new QR code to scan (a fresh one about every 20 s). */
 export interface QREventData {
-  qr: string
+  /** Text of the QR code; render it as a QR or use `qrImage`. */
+  code: string
+  /** The same QR as a PNG data URI. */
+  qrImage?: string
   at?: string
   session?: WebhookSessionState
 }
@@ -1024,6 +1162,7 @@ export interface AccountRestrictedData {
 export type KnownWebhookEvent =
   | WebhookEventBase<"message" | "message.sent", IncomingMessage>
   | WebhookEventBase<"receipt", ReceiptData>
+  | WebhookEventBase<"connecting", ConnectingData>
   | WebhookEventBase<"connected", ConnectedData>
   | WebhookEventBase<"disconnected", DisconnectedData>
   | WebhookEventBase<"qr", QREventData>
@@ -1036,6 +1175,7 @@ export type KnownWebhookEvent =
 export interface WebhookEvent<T = unknown> {
   event: WebhookEventType
   session_id: string
+  session?: WebhookEventSession
   /** The session's `metadata` when the event was sent. `{}` when unset; absent on a server older than this field. */
   session_metadata?: SessionMetadata
   data: T
@@ -1050,26 +1190,31 @@ export type IncomingMessageType =
   | "video"
   | "document"
   | "sticker"
-  | "ptt"
   | "location"
   | "contact"
-  | "reaction"
   | "poll"
   | "poll_result"
   | "button_response"
   | "list_response"
   | "group_invite"
   | "event"
+  | "interactive"
+  | "undecryptable"
+  | "revoked"
   | "unknown"
   | (string & {})
 
 export interface IncomingMessage {
   id: string
   chat: string
-  /** Who sent the message. */
-  sender?: string
-  /** @deprecated Not part of the documented payload; use `sender`. */
-  from: string
+  /** Same as `chat`, for integrations written for other APIs. */
+  chatId?: string
+  /** Same as `chat`, for integrations written for other APIs. */
+  remoteJid?: string
+  /** Who sent the message. Empty on some `message.sent` echoes. */
+  sender: string
+  /** @deprecated Never sent; use `sender`. */
+  from?: string
   /** Sender's profile name. */
   pushName?: string
   fromMe: boolean
@@ -1082,6 +1227,11 @@ export interface IncomingMessage {
   mediaUrl?: string
   mimetype?: string
   filename?: string
+  /** Audio: `true` for a voice note (push to talk). */
+  ptt?: boolean
+  /** Voice notes, when the session transcribes them. */
+  transcript?: string
+  transcriptLanguage?: string
   latitude?: number
   longitude?: number
   timestamp: number
@@ -1096,10 +1246,8 @@ export interface IncomingMessage {
   list?: { rowId: string; title: string }
   quoted?: {
     id: string
-    from: string
-    /** Author of the original message (`button_response`, `list_response`). */
+    /** Author of the original message. */
     participant?: string
-    text?: string
   }
   [key: string]: unknown
 }
@@ -1107,11 +1255,18 @@ export interface IncomingMessage {
 export interface WebhookHandlerOptions {
   /** Webhook secret for signature verification */
   secret: string
-  /** Max age of `x-wi-timestamp` in seconds (replay protection). Default 300. */
+  /** Max age of the signature timestamp (`t` of `x-wi-signature-v2`) in seconds (replay protection). Default 300. */
   toleranceSeconds?: number
+  /**
+   * Accept a delivery signed only with the legacy `x-wi-signature` (no
+   * timestamp, so it can be replayed). Default `false`. Every current
+   * delivery carries `x-wi-signature-v2`.
+   */
+  allowLegacySignature?: boolean
   onReceipt?: (event: WebhookEvent<ReceiptData>) => void | Promise<void>
   onMessage?: (event: WebhookEvent<IncomingMessage>) => void | Promise<void>
   onMessageSent?: (event: WebhookEvent<IncomingMessage>) => void | Promise<void>
+  onConnecting?: (event: WebhookEvent<ConnectingData>) => void | Promise<void>
   onConnected?: (event: WebhookEvent<ConnectedData>) => void | Promise<void>
   onDisconnected?: (event: WebhookEvent<DisconnectedData>) => void | Promise<void>
   onQR?: (event: WebhookEvent<QREventData>) => void | Promise<void>
@@ -1119,6 +1274,7 @@ export interface WebhookHandlerOptions {
   onPairingSucceeded?: (event: WebhookEvent<PairingSucceededData>) => void | Promise<void>
   onPollVote?: (event: WebhookEvent<PollVoteData>) => void | Promise<void>
   onAccountSecurity?: (event: WebhookEvent<AccountSecurityData>) => void | Promise<void>
+  onAccountRestricted?: (event: WebhookEvent<AccountRestrictedData>) => void | Promise<void>
   /** Catch-all handler for any event type */
   onEvent?: (event: WebhookEvent) => void | Promise<void>
 }

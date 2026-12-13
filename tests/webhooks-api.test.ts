@@ -62,8 +62,20 @@ describe("Webhooks", () => {
       retryCount: 5,
       label: "CRM",
       legacySignatures: false,
+      secret: expect.stringMatching(/^[0-9a-f]{64}$/),
     })
     expect(res.secret).toBe("s3cr3t")
+  })
+
+  test("create keeps a secret you pass and generates a fresh one otherwise", async () => {
+    const { webhooks, requests } = hooks({ body: HOOK })
+    await webhooks.create({ url: "https://example.com/a", secret: "mine" })
+    await webhooks.create({ url: "https://example.com/b" })
+    await webhooks.create({ url: "https://example.com/c" })
+    const secrets = requests.map((r) => (r.body as { secret: string }).secret)
+    expect(secrets[0]).toBe("mine")
+    expect(secrets[1]).toMatch(/^[0-9a-f]{64}$/)
+    expect(secrets[2]).not.toBe(secrets[1])
   })
 
   test("update sends PATCH /webhooks/:id", async () => {
