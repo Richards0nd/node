@@ -1,5 +1,6 @@
 import type { WiConfig } from "./types.ts"
 import type {
+  CheckNumberResult,
   ConnectResult,
   MarkReadParams,
   MessageResponse,
@@ -9,10 +10,13 @@ import type {
   QRCode,
   ResumeResult,
   SendAudioParams,
+  SendButtonsParams,
   SendContactParams,
+  SendCtaParams,
   SendDocumentParams,
   SendImageParams,
   SendLinkParams,
+  SendListParams,
   SendLocationParams,
   SendOptions,
   SendPollParams,
@@ -56,6 +60,15 @@ export class Session {
 
   #get<T>(path: string): Promise<T> {
     return this.#request({ method: "GET", path })
+  }
+
+  /** `/chat/send/*` routes: the session goes in `x-instance`. */
+  async #sendInstance(path: string, body: unknown, options?: SendOptions): Promise<MessageResponse> {
+    const spec: RequestSpec = { method: "POST", path, body, instance: this.id }
+    if (options?.idempotencyKey !== undefined) spec.idempotencyKey = options.idempotencyKey
+    const { data } = await send<Partial<MessageResponse> & { messageid?: string }>(this.#config, spec)
+    const messageId = data?.messageId ?? data?.messageid ?? data?.id ?? ""
+    return { ...data, messageId, id: data?.id ?? messageId }
   }
 
   // ─── Session lifecycle ─────────────────────────────────────────────────────
@@ -167,6 +180,28 @@ export class Session {
     return this.#post("/chat/react", params)
   }
 
+  // ─── Interactive ───────────────────────────────────────────────────────────
+  // Unofficial WhatsApp formats: a refusal comes back as
+  // `422 interactive_not_delivered`, and retrying does not help.
+
+  /** Up to 3 quick-reply buttons (`POST /chat/send/buttons`). */
+  sendButtons(params: SendButtonsParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#sendInstance("/chat/send/buttons", params, options)
+  }
+
+  /**
+   * 1 to 3 action buttons (open a link, copy a code, call a number), with an
+   * optional image, video or document header (`POST /chat/send/cta`).
+   */
+  sendCta(params: SendCtaParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#sendInstance("/chat/send/cta", params, options)
+  }
+
+  /** List of options in sections (`POST /chat/send/list`). */
+  sendList(params: SendListParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#sendInstance("/chat/send/list", params, options)
+  }
+
   // ─── Chat ──────────────────────────────────────────────────────────────────
 
   markRead(params: MarkReadParams): Promise<void> {
@@ -175,6 +210,22 @@ export class Session {
 
   presence(params: PresenceParams): Promise<void> {
     return this.#post("/chat/presence", params)
+  }
+
+  // ─── Contacts ──────────────────────────────────────────────────────────────
+
+  /**
+   * Check whether a number has a WhatsApp account and under which JID.
+   * Brazilian numbers are checked with and without the 9th digit, like sends.
+   */
+  async checkNumber(phone: string): Promise<CheckNumberResult> {
+    const { data } = await send<CheckNumberResult>(this.#config, {
+      method: "POST",
+      path: "/user/check",
+      body: { phone },
+      instance: this.id,
+    })
+    return data
   }
 }
 
