@@ -1,7 +1,11 @@
 import type {
+  AccountSecurityData,
+  ConnectedData,
   DisconnectedData,
   PairingFailedData,
   PairingSucceededData,
+  PollVoteData,
+  QREventData,
   ReceiptData,
   WebhookEvent,
   WebhookHandlerOptions,
@@ -180,19 +184,25 @@ export function createWebhookHandler(
           await options.onReceipt?.(event as WebhookEvent<ReceiptData>)
           break
         case "connected":
-          await options.onConnected?.(event as WebhookEvent<{ phone: string }>)
+          await options.onConnected?.(event as WebhookEvent<ConnectedData>)
           break
         case "disconnected":
           await options.onDisconnected?.(event as WebhookEvent<DisconnectedData>)
           break
         case "qr":
-          await options.onQR?.(event as WebhookEvent<{ qr: string }>)
+          await options.onQR?.(event as WebhookEvent<QREventData>)
           break
         case "pairing.failed":
           await options.onPairingFailed?.(event as WebhookEvent<PairingFailedData>)
           break
         case "pairing.succeeded":
           await options.onPairingSucceeded?.(event as WebhookEvent<PairingSucceededData>)
+          break
+        case "poll.vote":
+          await options.onPollVote?.(event as WebhookEvent<PollVoteData>)
+          break
+        case "account.security":
+          await options.onAccountSecurity?.(event as WebhookEvent<AccountSecurityData>)
           break
       }
     } catch (err) {

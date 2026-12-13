@@ -8,6 +8,11 @@ import {
 import {
   DISCONNECT_REASONS,
   PAIRING_FAILURE_REASONS,
+  WEBHOOK_EVENTS,
+  type AccountSecurityData,
+  type ConnectedData,
+  type IncomingMessage,
+  type PollVoteData,
   type DisconnectedData,
   type KnownWebhookEvent,
   type PairingFailedData,
@@ -499,5 +504,76 @@ describe("session_metadata", () => {
     const res = await handler(await makeRequest(body, await generateSignature(body, SECRET)))
     expect(res.status).toBe(204)
     expect(seen).toEqual({ purpose: "clientes" })
+  })
+})
+
+describe("event catalog", () => {
+  test("WEBHOOK_EVENTS lists the current names, without the old ones", () => {
+    for (const name of ["message.edit", "message.delete", "poll.vote", "account.security", "group.update", "call_offer", "connection.unstable", "connecting"]) {
+      expect(WEBHOOK_EVENTS).toContain(name as (typeof WEBHOOK_EVENTS)[number])
+    }
+    expect(WEBHOOK_EVENTS as readonly string[]).not.toContain("message.deleted")
+    expect(WEBHOOK_EVENTS as readonly string[]).not.toContain("call.incoming")
+    expect(new Set(WEBHOOK_EVENTS).size).toBe(WEBHOOK_EVENTS.length)
+  })
+
+  const signed = async (event: string, data: Record<string, unknown>) => {
+    const body = JSON.stringify({ event, session_id: "sess-1", data, timestamp: "t" })
+    return makeRequest(body, await generateSignature(body, SECRET))
+  }
+
+  test("onPollVote gets the vote", async () => {
+    let got: PollVoteData | undefined
+    const handler = createWebhookHandler({ secret: SECRET, onPollVote: (e) => { got = e.data } })
+    const data = {
+      chat: "120363@g.us", sender: "5511@s.whatsapp.net", pollId: "p1", messageId: "m1",
+      fromMe: false, timestamp: 1, selectedOptionHashes: ["ab"], votes: ["Bun"],
+    }
+    expect((await handler(await signed("poll.vote", data))).status).toBe(204)
+    expect(got).toEqual(data)
+  })
+
+  test("onAccountSecurity gets device_linked", async () => {
+    let got: AccountSecurityData | undefined
+    const handler = createWebhookHandler({ secret: SECRET, onAccountSecurity: (e) => { got = e.data } })
+    const data = { kind: "device_linked", origin: "whatsapp", at: "2026-12-12T10:00:00.000Z", detail: { device: 3, hosted: false } }
+    await handler(await signed("account.security", data))
+    expect(got?.kind).toBe("device_linked")
+    expect(got?.detail).toEqual({ device: 3, hosted: false })
+  })
+
+  test("onConnected gets the session state and phoneChanged", async () => {
+    let got: ConnectedData | undefined
+    const handler = createWebhookHandler({ secret: SECRET, onConnected: (e) => { got = e.data } })
+    const data = {
+      phone: "5541987487291",
+      at: "2026-11-16T16:01:31.123Z",
+      session: { status: "connected", previousStatus: "logged_out", statusAt: "2026-11-16T16:01:31.123Z", statusVersion: 12, account: { type: "business", platform: "smba" } },
+      phoneChanged: true,
+      previousPhone: "5541996756643",
+    }
+    await handler(await signed("connected", data))
+    expect(got?.session?.statusVersion).toBe(12)
+    expect(got?.phoneChanged).toBe(true)
+  })
+
+  test("a message with sender, button_response and senderDevice is typed", async () => {
+    let got: IncomingMessage | undefined
+    const handler = createWebhookHandler({ secret: SECRET, onMessage: (e) => { got = e.data } })
+    const data = {
+      id: "m1", chat: "5511@s.whatsapp.net", sender: "5511@s.whatsapp.net", fromMe: false,
+      type: "button_response", timestamp: 1, button: { id: "confirm", text: "Confirm" },
+      quoted: { id: "3EB0", participant: "5511@s.whatsapp.net" },
+    }
+    await handler(await signed("message", data))
+    expect(got?.sender).toBe("5511@s.whatsapp.net")
+    expect(got?.button?.id).toBe("confirm")
+  })
+
+  test("an event outside the typed callbacks still reaches onEvent", async () => {
+    const seen: string[] = []
+    const handler = createWebhookHandler({ secret: SECRET, onEvent: (e) => { seen.push(e.event) } })
+    await handler(await signed("message.delete", { id: "m1" }))
+    expect(seen).toEqual(["message.delete"])
   })
 })
