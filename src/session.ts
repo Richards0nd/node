@@ -1,24 +1,33 @@
 import type { WiConfig } from "./types.ts"
 import type {
+  ConnectResult,
   MarkReadParams,
   MessageResponse,
   PairPhoneResult,
+  PauseResult,
   PresenceParams,
   QRCode,
+  ResumeResult,
   SendAudioParams,
   SendContactParams,
   SendDocumentParams,
   SendImageParams,
   SendLinkParams,
   SendLocationParams,
+  SendOptions,
   SendPollParams,
   SendReactionParams,
   SendStickerParams,
   SendTextParams,
   SendVideoParams,
   SessionStatus,
+  SessionStatusOptions,
 } from "./types.ts"
-import { WiError } from "./error.ts"
+import { segment, send } from "./http.ts"
+import type { RequestSpec } from "./http.ts"
+
+/** Extra time on top of `wait` before a long poll is aborted, in milliseconds. */
+const LONG_POLL_MARGIN = 10_000
 
 export class Session {
   readonly id: string
@@ -31,63 +40,54 @@ export class Session {
 
   // ─── HTTP ──────────────────────────────────────────────────────────────────
 
-  #url(path: string): string {
-    return `${this.#config.baseUrl}/sessions/${this.id}${path}`
+  async #request<T>(spec: RequestSpec): Promise<T> {
+    const { data } = await send<T>(this.#config, {
+      ...spec,
+      path: `/sessions/${segment(this.id)}${spec.path}`,
+    })
+    return data
   }
 
-  async #post<T>(path: string, body?: unknown): Promise<T> {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.#config.timeout)
-
-    try {
-      const res = await this.#config.fetch(this.#url(path), {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-api-key": this.#config.apiKey,
-        },
-        body: body !== undefined ? JSON.stringify(body) : null,
-        signal: controller.signal,
-      })
-
-      if (!res.ok) throw await WiError.fromResponse(res)
-      return res.json() as Promise<T>
-    } finally {
-      clearTimeout(timer)
-    }
+  #post<T>(path: string, body?: unknown, options?: SendOptions): Promise<T> {
+    const spec: RequestSpec = { method: "POST", path, body }
+    if (options?.idempotencyKey !== undefined) spec.idempotencyKey = options.idempotencyKey
+    return this.#request(spec)
   }
 
-  async #get<T>(path: string): Promise<T> {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.#config.timeout)
-
-    try {
-      const res = await this.#config.fetch(this.#url(path), {
-        headers: { "x-api-key": this.#config.apiKey },
-        signal: controller.signal,
-      })
-
-      if (!res.ok) throw await WiError.fromResponse(res)
-      return res.json() as Promise<T>
-    } finally {
-      clearTimeout(timer)
-    }
+  #get<T>(path: string): Promise<T> {
+    return this.#request({ method: "GET", path })
   }
 
   // ─── Session lifecycle ─────────────────────────────────────────────────────
 
-  /** Get current session status and phone number if connected */
-  status(): Promise<SessionStatus> {
-    return this.#get("/status")
+  /**
+   * Current session status. With `wait` (1 to 50 s) it becomes a long poll:
+   * it answers as soon as `statusVersion` passes `since` or the status
+   * changes, or at the end of the wait with `changed: false`.
+   *
+   * @example
+   * let { statusVersion } = await session.status()
+   * const next = await session.status({ wait: 30, since: statusVersion })
+   */
+  status(options: SessionStatusOptions = {}): Promise<SessionStatus> {
+    const spec: RequestSpec = {
+      method: "GET",
+      path: "/status",
+      query: { wait: options.wait, since: options.since },
+    }
+    if (options.wait !== undefined) {
+      spec.timeout = Math.max(this.#config.timeout, options.wait * 1000 + LONG_POLL_MARGIN)
+    }
+    return this.#request(spec)
   }
 
-  /** Get QR code image (base64 PNG) for scanning */
+  /** Current QR code (`qr` string and `qrImage` PNG data URI) and the connection state behind it. */
   qr(): Promise<QRCode> {
     return this.#get("/qr")
   }
 
-  /** Start the connection flow. Poll qr() or status() for updates */
-  connect(): Promise<void> {
+  /** Start the connection flow. Waits for the first QR when the number is not paired yet. */
+  connect(): Promise<ConnectResult> {
     return this.#post("/connect")
   }
 
@@ -101,6 +101,16 @@ export class Session {
     return this.#post("/logout")
   }
 
+  /** Durable pause: survives restarts and turns off automatic reconnection. */
+  pause(): Promise<PauseResult> {
+    return this.#post("/pause")
+  }
+
+  /** Clear the pause and reconnect. `qr` only comes when the number needs pairing. */
+  resume(): Promise<ResumeResult> {
+    return this.#post("/resume")
+  }
+
   /**
    * Pair with a phone number instead of scanning QR.
    * Returns a 8-character pairing code to enter on the phone.
@@ -111,44 +121,46 @@ export class Session {
 
   // ─── Send ──────────────────────────────────────────────────────────────────
 
-  sendText(params: SendTextParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-text", params)
+  sendText(params: SendTextParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-text", withReplyTo(params), options)
   }
 
-  sendImage(params: SendImageParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-image", params)
+  /** Send an image by `url` or `mediaId`. */
+  sendImage(params: SendImageParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-image", withReplyTo(params), options)
   }
 
-  sendAudio(params: SendAudioParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-audio", params)
+  /** Send an audio by `url` or `mediaId`; `ptt: true` sends a voice note. */
+  sendAudio(params: SendAudioParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-audio", params, options)
   }
 
-  sendVideo(params: SendVideoParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-video", params)
+  sendVideo(params: SendVideoParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-video", withReplyTo(params), options)
   }
 
-  sendDocument(params: SendDocumentParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-document", params)
+  sendDocument(params: SendDocumentParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-document", params, options)
   }
 
-  sendLocation(params: SendLocationParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-location", params)
+  sendLocation(params: SendLocationParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-location", params, options)
   }
 
-  sendContact(params: SendContactParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-contact", params)
+  sendContact(params: SendContactParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-contact", params, options)
   }
 
-  sendSticker(params: SendStickerParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-sticker", params)
+  sendSticker(params: SendStickerParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-sticker", params, options)
   }
 
-  sendPoll(params: SendPollParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-poll", params)
+  sendPoll(params: SendPollParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-poll", params, options)
   }
 
-  sendLink(params: SendLinkParams): Promise<MessageResponse> {
-    return this.#post("/messages/send-link", params)
+  sendLink(params: SendLinkParams, options?: SendOptions): Promise<MessageResponse> {
+    return this.#post("/messages/send-link", params, options)
   }
 
   react(params: SendReactionParams): Promise<void> {
@@ -164,4 +176,13 @@ export class Session {
   presence(params: PresenceParams): Promise<void> {
     return this.#post("/chat/presence", params)
   }
+}
+
+/** Sends the deprecated `quoted` (message ID) as the contract field `replyTo`. */
+function withReplyTo<T extends { quoted?: string; replyTo?: string }>(
+  params: T,
+): Omit<T, "quoted"> {
+  if (params.quoted === undefined) return params
+  const { quoted, ...rest } = params
+  return rest.replyTo === undefined ? { ...rest, replyTo: quoted } : rest
 }
