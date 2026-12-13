@@ -2,6 +2,8 @@ export { Wi } from "./client.ts"
 export { Session } from "./session.ts"
 export { Groups } from "./groups.ts"
 export { Webhooks } from "./webhooks-api.ts"
+export { MediaClient } from "./media.ts"
+export type { UploadBody } from "./media.ts"
 export { WiError } from "./error.ts"
 export type { WiErrorCode, WiErrorOptions } from "./error.ts"
 export {
